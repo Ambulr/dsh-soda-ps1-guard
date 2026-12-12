@@ -1,0 +1,9 @@
+- insert:
+    - id: dsh-ps1-guard
+      name: 'dsh-soda-ps1-guard'
+      config:
+        enabled: true
+        # Speak up in the session when a BOM was added (only on an actual file change)
+        notify: true
+        # Scripts larger than this many bytes are left untouched
+        maxBytes: 1048576

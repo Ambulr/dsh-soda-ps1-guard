@@ -1,0 +1,37 @@
+{
+  "name": "dsh-soda-ps1-guard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Script encoding guard for DeepSeek Harness: prepends a UTF-8 BOM to .ps1 files before execution so Windows PowerShell 5.1 stops decoding non-ASCII paths as GBK mojibake.",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ambulr/dsh-soda-ps1-guard.git"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "powershell",
+    "encoding",
+    "bom",
+    "windows"
+  ],
+  "license": "MIT",
+  "author": "Ambulr"
+}
