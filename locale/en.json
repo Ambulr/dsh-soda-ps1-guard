@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "PS1 Encoding Guard",
+    "description": "Adds a UTF-8 BOM to non-ASCII .ps1 scripts before they run so Windows PowerShell 5.1 does not mis-decode them as GBK."
+  }
+}
