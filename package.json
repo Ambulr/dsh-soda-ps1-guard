@@ -1,6 +1,6 @@
 {
   "name": "dsh-soda-ps1-guard",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Script encoding guard for DeepSeek Harness: prepends a UTF-8 BOM to .ps1 files before execution so Windows PowerShell 5.1 stops decoding non-ASCII paths as GBK mojibake.",

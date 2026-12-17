@@ -34,7 +34,9 @@ export function apply(ctx, config) {
     let changed = [];
     try {
       changed = guard(exec, cfg);
-    } catch {}
+    } catch (e) {
+      try { ctx.logger?.warn?.('[ps1-guard] guard error: ' + (e && e.message ? e.message : e)); } catch {}
+    }
     try {
       if (changed.length) ctx.logger?.info?.(`[ps1-guard] 补 BOM：${changed.join(', ')}`);
     } catch {}
@@ -59,26 +61,36 @@ function normalize(config) {
 
 function agentCwd(exec) {
   try {
+    const args = exec?.arguments && typeof exec.arguments === 'object' ? exec.arguments : {};
     const session = exec?.agent?.session;
-    const candidates = [
+    const sessionCandidates = [
       session?.header?.cwd,
       session?.meta?.cwd,
       session?.cwd,
-      exec?.arguments?.workdir,
       exec?.agent?.workingDirectory,
     ];
-    for (const value of candidates) {
-      if (typeof value === 'string' && value.trim()) return value.trim();
+    let sessionCwd = null;
+    for (const value of sessionCandidates) {
+      if (typeof value === 'string' && value.trim()) { sessionCwd = value.trim(); break; }
     }
+    // 2026-12-17 修：pwsh 工具实际以 arguments.workdir 为准（相对值相对 sessionCwd）。
+    // 原来 session.header.cwd 排在 workdir 前面 → 给错同名脚本补 BOM。
+    const workdir = typeof args.workdir === 'string' && args.workdir.trim() ? args.workdir.trim() : null;
+    if (workdir) return path.isAbsolute(workdir) ? workdir : path.resolve(sessionCwd || process.cwd(), workdir);
+    return sessionCwd;
   } catch {}
   return null;
 }
 
 function commandOf(exec) {
+  // 2026-12-17 修：只在真正执行命令的工具上看（apply_patch 的 input 是补丁文本，
+  // 原来会被当命令，把补丁还没改的文件先加 BOM）。
+  const name = String(exec?.name || '');
+  if (!/^(pwsh|bash|exec|shell|terminal_send|terminal)$/.test(name)) return '';
   const args = exec?.arguments && typeof exec.arguments === 'object' ? exec.arguments : {};
   if (typeof args.command === 'string') return args.command;
   if (typeof args.cmd === 'string') return args.cmd;
-  if (typeof args.input === 'string') return args.input;
+  if (name === 'terminal_send' && typeof args.text === 'string') return args.text;
   return '';
 }
 
@@ -94,12 +106,14 @@ function collectScripts(command, cwd) {
     const abs = path.isAbsolute(cleaned) ? cleaned : path.resolve(cwd, cleaned);
     if (!found.includes(abs)) found.push(abs);
   };
-  for (const m of command.matchAll(/["']([^"'\r\n]*?\.ps1)["']/gi)) add(m[1]);
-  for (const m of command.matchAll(
-    /(?:^|[\s=(])([A-Za-z]:[\\/][^"'\s|;&()]*?\.ps1|\.{1,2}[\\/][^"'\s|;&()]*?\.ps1|[\w.\-/\\]+?\.ps1)(?=$|[\s"')|;&])/gi,
-  )) {
-    add(m[1]);
-  }
+  // 2026-12-17 收窄：只认「被执行」的形态，别把 Get-Content x.ps1 / Write-Host "x.ps1"
+  // 这类只是提到文件名的命令也算进来。
+  //   & "x.ps1"   & x.ps1
+  for (const m of command.matchAll(/&\s*["']?([^"'|;&()\r\n]+?\.ps1)["']?/gi)) add(m[1]);
+  //   powershell/pwsh ... -File x.ps1
+  for (const m of command.matchAll(/(?:powershell|pwsh)(?:\.exe)?\b[^\r\n|;&]*?-File\s+["']?([^"'|;&()\r\n]+?\.ps1)["']?/gi)) add(m[1]);
+  //   命令段开头的裸调用：.\x.ps1 / x.ps1 / C:\dir\x.ps1
+  for (const m of command.matchAll(/(?:^|[;&|])\s*["']?((?:[A-Za-z]:[\\/]|\.{1,2}[\\/])?[^"'|;&()\s]+?\.ps1)["']?/gim)) add(m[1]);
   return found;
 }
 
@@ -109,6 +123,13 @@ function collectScripts(command, cwd) {
 
 function hasBom(buf) {
   return buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+}
+
+/** UTF-16 / UTF-32 BOM 也算已有 BOM —— 不能再前置 UTF-8 BOM（会直接损坏脚本） */
+function hasWideBom(buf) {
+  if (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))) return true;
+  if (buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0xfe && buf[3] === 0xff) return true;
+  return false;
 }
 
 function hasNonAscii(buf) {
@@ -129,8 +150,12 @@ function inspectScript(file, maxBytes) {
   if (!st.isFile() || st.size === 0 || st.size > maxBytes) return null;
   const buf = fs.readFileSync(file);
   if (hasBom(buf)) return 'bom';
+  if (hasWideBom(buf)) return 'bom';
   if (!hasNonAscii(buf)) return 'ascii';
-  fs.writeFileSync(file, Buffer.concat([BOM, buf]));
+  // 原子写：先写临时文件再改名，避免写一半把脚本截断
+  const tmp = `${file}.ps1-guard-${process.pid}-${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, Buffer.concat([BOM, buf]));
+  fs.renameSync(tmp, file);
   return 'fixed';
 }
 

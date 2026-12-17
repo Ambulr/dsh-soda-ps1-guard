@@ -36,7 +36,7 @@ async function main() {
   fs.mkdirSync(cnDir, { recursive: true });
 
   const cnScript = path.join(cnDir, '下载.ps1');
-  fs.writeFileSync(cnScript, "$out = 'D:\\data\\临时'\nWrite-Host $out\n", 'utf8');
+  fs.writeFileSync(cnScript, "$out = 'Z:\\work\\临时'\nWrite-Host $out\n", 'utf8');
 
   const asciiScript = path.join(tmp, 'plain.ps1');
   fs.writeFileSync(asciiScript, 'Write-Host hello\n', 'utf8');
@@ -70,7 +70,7 @@ async function main() {
   console.log('\n[场景] 无 BOM + 中文路径的脚本');
   pre(`& "${cnScript}"`);
   check('被补上 BOM', hasBom(cnScript));
-  check('补完内容没丢', fs.readFileSync(cnScript, 'utf8').includes('D:\\data\\临时'));
+  check('补完内容没丢', fs.readFileSync(cnScript, 'utf8').includes('Z:\\work\\临时'));
   check('会话里说了', notices.some((t) => t.includes('编码守卫')), JSON.stringify(notices));
 
   console.log('\n[场景] 纯 ASCII 脚本');
@@ -113,6 +113,51 @@ async function main() {
   fs.writeFileSync(b, 'Write-Host 乙\n', 'utf8');
   pre(`& "${a}"; & "${b}"`);
   check('两个都补了', hasBom(a) && hasBom(b));
+
+  console.log('\n[场景] session cwd 与 arguments.workdir 不同（同名脚本）');
+  const cwdA = path.join(tmp, 'cwdA');
+  const cwdB = path.join(tmp, 'cwdB');
+  fs.mkdirSync(cwdA, { recursive: true });
+  fs.mkdirSync(cwdB, { recursive: true });
+  fs.writeFileSync(path.join(cwdA, 'x.ps1'), 'Write-Host 甲\n', 'utf8');
+  fs.writeFileSync(path.join(cwdB, 'x.ps1'), 'Write-Host 乙\n', 'utf8');
+  handlers.get('tools/pre-execute')(
+    { name: 'pwsh', callId: 'c-workdir', arguments: { command: '.\\x.ps1', workdir: cwdB }, agent: { id: 's', status: 'running', session: { header: { cwd: cwdA } }, inject() {} } },
+    () => Promise.resolve({ kind: 'allow' }),
+  );
+  check('只改 workdir 下的脚本', hasBom(path.join(cwdB, 'x.ps1')));
+  check('session cwd 下同名脚本没被动', !hasBom(path.join(cwdA, 'x.ps1')));
+
+  console.log('\n[场景] UTF-16 带 BOM 的 .ps1');
+  const u16 = path.join(tmp, 'u16.ps1');
+  fs.writeFileSync(u16, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Write-Host 中文\r\n', 'utf16le')]));
+  const u16Before = fs.readFileSync(u16);
+  pre(`& "${u16}"`);
+  check('UTF-16 BOM 文件不被再加 UTF-8 BOM', Buffer.compare(u16Before, fs.readFileSync(u16)) === 0);
+
+  console.log('\n[场景] apply_patch 里的 .ps1 不该被提前改');
+  const patchScript = path.join(tmp, 'patchme.ps1');
+  fs.writeFileSync(patchScript, 'Write-Host 甲\n', 'utf8');
+  handlers.get('tools/pre-execute')(
+    { name: 'apply_patch', callId: 'c-patch', arguments: { input: `*** Begin Patch\n*** Update File: ${patchScript}\n@@\n-Write-Host 甲\n+Write-Host 乙\n*** End Patch` }, agent },
+    () => Promise.resolve({ kind: 'allow' }),
+  );
+  check('apply_patch 不触发编码守卫', !hasBom(patchScript));
+
+  console.log('\n[场景] 只提到文件名（Get-Content）不处理');
+  const mentioned = path.join(tmp, '说明.ps1');
+  fs.writeFileSync(mentioned, 'Write-Host 说明\n', 'utf8');
+  pre('Get-Content .\\说明.ps1');
+  check('Get-Content 不触发', !hasBom(mentioned));
+
+  console.log('\n[场景] terminal_send 里的脚本');
+  const termScript = path.join(tmp, 'term.ps1');
+  fs.writeFileSync(termScript, 'Write-Host 终端\n', 'utf8');
+  handlers.get('tools/pre-execute')(
+    { name: 'terminal_send', callId: 'c-term', arguments: { text: `& "${termScript}"` }, agent: { id: 's', status: 'running', session: { header: { cwd: tmp } }, inject() {} } },
+    () => Promise.resolve({ kind: 'allow' }),
+  );
+  check('terminal_send 也识别', hasBom(termScript));
 
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   console.log(`\n${failures === 0 ? '全部通过' : failures + ' 项失败'}`);
